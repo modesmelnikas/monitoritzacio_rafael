@@ -21,6 +21,7 @@ from .solis import _scaled
 from .poller import NIGHT_AC_W, collect_once, safe_collect
 
 logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("main")
 LOCAL_TZ = ZoneInfo("Europe/Madrid")
 
 
@@ -594,9 +595,41 @@ def cron(key: str = ""):
     """
     _check_cron_key(key)
     try:
-        return {"snapshot_id": collect_once()}
+        snap_id = collect_once()
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"No se pudo leer el inversor: {e}") from e
+        # Es respon 200 igualment: si es tornés un error, cron-job.org
+        # desactivaria la tasca després de diversos errors seguits i, quan
+        # SolisCloud tornés a funcionar, ja no es llegiria res.
+        log.warning("Cron: no s'ha pogut llegir l'inversor: %s", e)
+        _cron_failure(str(e))
+        return {"ok": False, "error": f"No s'ha pogut llegir l'inversor: {e}"}
+    _cron_recovered()
+    return {"ok": True, "snapshot_id": snap_id}
+
+
+_CRON_FAILS = {"count": 0, "notified": False}
+CRON_FAILS_BEFORE_NOTICE = 3
+
+
+def _cron_failure(err: str) -> None:
+    """Avisa per Telegram (un sol cop) si la lectura falla diverses vegades seguides."""
+    from . import notify
+    _CRON_FAILS["count"] += 1
+    if _CRON_FAILS["count"] >= CRON_FAILS_BEFORE_NOTICE and not _CRON_FAILS["notified"]:
+        hint = ""
+        if "illegal resource" in err:
+            hint = ("\nSolisCloud diu que la clau API no té accés a l'inversor: "
+                    "revisa la clau API i que la planta segueixi al compte.")
+        notify.send(f"⚠️ No es pot llegir l'inversor des de fa {_CRON_FAILS['count']} "
+                    f"intents seguits.\n{err[:300]}{hint}")
+        _CRON_FAILS["notified"] = True
+
+
+def _cron_recovered() -> None:
+    from . import notify
+    if _CRON_FAILS["notified"]:
+        notify.send("✅ La lectura de l'inversor torna a funcionar.")
+    _CRON_FAILS.update(count=0, notified=False)
 
 
 def _check_cron_key(key: str) -> None:
