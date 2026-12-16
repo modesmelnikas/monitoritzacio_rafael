@@ -418,3 +418,27 @@ def test_daily_email_summary(monkeypatch):
     assert c.get("/api/resum-diari?key=dolenta").status_code == 403
     r = c.get("/api/resum-diari/preview?date=2026-06-15")
     assert r.status_code == 200 and "114" in r.text
+
+
+def test_cron_does_not_fail_when_solis_fails(monkeypatch):
+    import app.main as main
+    import app.notify as notify
+    sent = []
+    monkeypatch.setenv("CRON_KEY", "k123")
+    monkeypatch.setattr(notify, "send", lambda text, client=None: sent.append(text) or 1)
+
+    def boom(*a, **k):
+        raise RuntimeError('HTTP 401: "illegal resource"')
+
+    monkeypatch.setattr(main, "collect_once", boom)
+    main._CRON_FAILS.update(count=0, notified=False)
+    with TestClient(main.app) as c:
+        for _ in range(4):
+            r = c.get("/api/cron?key=k123")
+            assert r.status_code == 200       # cron-job.org no desactiva la tasca
+            assert r.json()["ok"] is False
+        assert len(sent) == 1 and "clau API" in sent[0]
+        monkeypatch.setattr(main, "collect_once", lambda *a, **k: 7)
+        r = c.get("/api/cron?key=k123")
+        assert r.json() == {"ok": True, "snapshot_id": 7}
+        assert len(sent) == 2 and "torna a funcionar" in sent[1]
